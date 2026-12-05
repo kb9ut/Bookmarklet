@@ -1,1 +1,116 @@
-javascript:(function(){  const items = document.querySelectorAll('.movieImage__wrap');  let count = 0;  items.forEach(item => {    const oldA = item.querySelector('a');    const img = item.querySelector('img');    if (oldA && img && img.src) {      /* 画像URLから2番目の数値（Film ID）を抽出 */      /* 例: item_3112_090641.jpg -> 090641 */      const match = img.src.match(/item_\d+_(\d+)/);            if (match) {        const filmId = match[1];        const targetUrl = 'https://ticket.moviewalker.jp/film/' + filmId;        const newA = document.createElement('a');        newA.href = targetUrl;        newA.target = '_blank';        newA.rel = 'noopener noreferrer';        newA.style.textDecoration = 'none';        newA.style.color = 'inherit';        newA.className = oldA.className;        while (oldA.firstChild) {          newA.appendChild(oldA.firstChild);        }        newA.onclick = (e) => {          e.stopPropagation();        };        oldA.parentNode.replaceChild(newA, oldA);        count++;      }    }  });  if(count > 0) {    console.log(count + ' 件を film ページへのリンクに変換しました。');  } else {    alert('チケットのIDが抽出できませんでした。');  }})();
+// ==UserScript==
+// @name         MOVIE WALKER STORE ムビチケ一覧をリンク化（新しいタブで開く）
+// @namespace    https://store.moviewalker.jp/
+// @version      1.0.0
+// @description  ムビチケ（前売オンライン券・鑑賞券・カード券）のカードに本物のリンクを付け、クリックで新しいタブ、Ctrl/⌘+クリックや中クリックでも開けるようにします。
+// @match        https://store.moviewalker.jp/*
+// @run-at       document-idle
+// @grant        none
+// ==/UserScript==
+
+(() => {
+  'use strict';
+
+  /** true: 通常クリックも新しいタブで開く / false: 同じタブで開く（Ctrl/⌘/中クリックは常に新しいタブ） */
+  const OPEN_IN_NEW_TAB = true;
+  /** true: 変換できなかったカードをコンソールに出す */
+  const DEBUG = false;
+
+  const CARD = '.movieImage__wrap';
+  const MARK = 'data-mw-link';
+  const FILM_BASE = 'https://ticket.moviewalker.jp/film/';
+  const ITEM_BASE = 'https://store.moviewalker.jp/item/detail/';
+
+  // 画像ファイル名 item_{商品番号}_{Film ID}{ランダム10桁}.jpg から Film ID だけを取り出す。
+  //   item_5778_093652E0WP5sjQUY.jpg  -> 093652
+  //   item_5431_0879323YAXk88vCW.jpg  -> 087932  （ランダム部分が数字で始まっても6桁で止める）
+  //   item_5337_092511.jpg            -> 092511  （ランダム部分なし）
+  //   item_5732_A00275gGBcB3Rllv.jpg  -> A00275  （英字1文字＋数字5桁のID）
+  //   item_4205_Z0000107.jpg          -> Z0000107（英字1文字＋数字7桁のID）
+  //   item_4960_093187_logo.jpg       -> 093187  （手付けの接尾辞 _xxx / -xxx）
+  // 想定外の形式は null にして、サイト本来の動作に任せる（誤ったリンクを作らない）。
+  const FILM_FILE = /^(\d{6}|[A-Za-z]\d{5}(?:\d{2})?)(?:[A-Za-z0-9]{10}|[_-][^/]*)?\.[A-Za-z0-9]+$/;
+
+  /** カードの遷移先URLを、サイト本来の遷移先と同じ規則で求める。求められなければ null */
+  function resolveUrl(card) {
+    const src = card.querySelector('img')?.getAttribute('src') || '';
+    const m = src.match(/\/item_(\d+)_([^/?#]+)/);
+    if (!m) return null;
+    const [, itemId, fileName] = m;
+    const type = (card.querySelector('.info__type')?.textContent || '').replace(/\s+/g, '');
+
+    // オンライン券・鑑賞券 -> ticket.moviewalker.jp の作品ページ
+    if (/オンライン券|鑑賞券/.test(type)) {
+      const f = fileName.match(FILM_FILE);
+      return f ? FILM_BASE + f[1] : null;
+    }
+    // カード券・ムビチケ x グッズ -> ストアの商品詳細ページ
+    if (/カード券|グッズ/.test(type)) return ITEM_BASE + itemId;
+    return null;
+  }
+
+  /** カード内の <a> に href を付ける（元の <a> を置き換えず属性だけ変えるので Vue の再描画と干渉しない） */
+  function link(card) {
+    const a = card.querySelector('a');
+    if (!a) return false;
+    const url = resolveUrl(card);
+    if (!url) {
+      // Vue が DOM を使い回して別種別の商品に変わった場合に、前の href を残さない
+      if (a.hasAttribute(MARK)) {
+        a.removeAttribute(MARK);
+        a.removeAttribute('href');
+        a.removeAttribute('target');
+        a.removeAttribute('rel');
+      } else if (DEBUG) {
+        console.debug('[mw-links] 変換不可:', card.querySelector('.info__title')?.textContent, card.querySelector('img')?.src);
+      }
+      return false;
+    }
+    if (a.getAttribute('href') !== url) a.setAttribute('href', url);
+    if (OPEN_IN_NEW_TAB) {
+      a.setAttribute('target', '_blank');
+      a.setAttribute('rel', 'noopener');
+    }
+    a.setAttribute(MARK, '');
+    return true;
+  }
+
+  function sync() {
+    document.querySelectorAll(CARD).forEach(link);
+  }
+
+  // href を付けるとブラウザ標準のリンク装飾（青・下線）が出るので打ち消す
+  const style = document.createElement('style');
+  style.textContent = `${CARD} a[${MARK}]{color:inherit;text-decoration:none}`;
+  document.head.append(style);
+
+  // サイト側の JS 遷移（同じタブで開く）を止め、ブラウザ標準のリンク動作に任せる。
+  // ここで href を確定させておくので、ページ送り直後などで sync が間に合っていなくても正しいURLで開く。
+  document.addEventListener(
+    'click',
+    (e) => {
+      if (e.button !== 0 || e.defaultPrevented || !(e.target instanceof Element)) return;
+      const a = e.target.closest(`${CARD} a`);
+      if (!a || !link(a.closest(CARD))) return;
+      e.stopImmediatePropagation();
+    },
+    true
+  );
+
+  // 追加読み込み・ページ送り・並び替え・画面遷移（SPA）に追従する
+  let timer = 0;
+  new MutationObserver(() => {
+    if (timer) return;
+    timer = setTimeout(() => {
+      timer = 0;
+      sync();
+    }, 50);
+  }).observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['src'],
+  });
+
+  sync();
+})();
